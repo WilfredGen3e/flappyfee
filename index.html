@@ -31,8 +31,8 @@
   #btns{position:absolute;top:4em;right:4em;display:flex;gap:6em;align-items:center}
   #fs{font-size:11em}
   #home{font-size:10em}
-  .menuBtns{display:flex;gap:8em;pointer-events:auto}
-  .choice{font-family:'Press Start 2P',monospace;font-size:5.5em;line-height:1.5;color:#5b3a78;background:#fff6c8;border:none;cursor:pointer;
+  .menuBtns{display:flex;gap:6em;pointer-events:auto}
+  .choice{font-family:'Press Start 2P',monospace;font-size:4.6em;line-height:1.5;color:#5b3a78;background:#fff6c8;border:none;cursor:pointer;
           padding:1.2em 1.4em;box-shadow:0 0 0 .4em #5b3a78,.5em .5em 0 .4em #6b3f8f;text-shadow:none}
   .choice:active{transform:translate(.3em,.3em)}
   .choice .ico{display:block;font-size:2em;margin-bottom:.3em}
@@ -58,6 +58,7 @@
       <div class="menuBtns">
         <button class="choice" data-game="flappy"><span class="ico">🌸</span>Fladderen<span class="rec" id="recFlappy">Record: 0</span></button>
         <button class="choice" data-game="catch"><span class="ico">✨</span>Glinster-<br>regen<span class="rec" id="recCatch">Record: 0</span></button>
+        <button class="choice" data-game="shoot"><span class="ico">⭐</span>Wolken-<br>jacht<span class="rec" id="recShoot">Record: 0</span></button>
       </div>
       <div class="small">Kies een spelletje</div>
     </div>
@@ -105,6 +106,15 @@
   const FALL_MAX = 115;          // maximale valsnelheid
   const SPAWN_START = 0.75;      // seconden tussen vallende dingen aan het begin
   const SPAWN_MIN = 0.28;        // ... en op z'n snelst
+
+  // ====== Instellingen Wolkenjacht ======
+  const SHOOT_SPEED = 3;         // hoe snel de wolkjes aankomen (begin)
+  const SHOOT_SPEED_MAX = 6.5;   // ... en op z'n snelst
+  const SHOT_SPEED = 16;         // snelheid van de toversterretjes
+  const FIRE_RATE = 0.22;        // seconden tussen twee schoten
+  const SHOOT_SPAWN_START = 1.5; // seconden tussen wolkjes aan het begin
+  const SHOOT_SPAWN_MIN = 0.6;   // ... en op z'n snelst
+  const SHOOT_MAX_HP = 4;        // dikste wolk: zoveel treffers nodig
 
   // ====== Canvas en schalen ======
   const cv = document.getElementById('c');
@@ -235,6 +245,23 @@
   const HEART = sprite(HEART_ROWS, { k: '#8a2f5c', p: '#ff6fa8', W: '#ffffff' });
   const HEART_EMPTY = sprite(HEART_ROWS, { k: '#8a6fa0', p: '#e7d6f5', W: '#e7d6f5' });
 
+  const GRUMPY_ROWS = [
+    '.....kkkk.......',
+    '...kkppppkkkk...',
+    '..kppppppppppk..',
+    '.kppppppppppppk.',
+    'kppppppppppppppk',
+    'kppWkppppppWkppk',
+    'kppkkppppppkkppk',
+    'kppppppppppppppk',
+    'kpppppkkkkpppppk',
+    '.kpppkppppkpppk.',
+    '..kkppppppppkk..',
+    '....kkkkkkkk....',
+  ];
+  const GRUMPY = ['#b3a6e0', '#9686c8', '#7a69ad', '#5f4f92'].map(p => sprite(GRUMPY_ROWS, { k: '#3a2650', p, W: '#ffffff' }));
+  const GRUMPY_HIT = sprite(GRUMPY_ROWS, { k: '#ffffff', p: '#fff6c8', W: '#ffffff' });
+
   const CLOUD = sprite([
     '.....wwww.......',
     '...wwwwwwww.....',
@@ -297,6 +324,9 @@
     ouch: () => beep(400, 160, 0.2, 'square', 0.06),
     hit: () => beep(320, 70, 0.35, 'sawtooth', 0.06),
     select: () => beep(660, 990, 0.06),
+    pew: () => beep(1400, 700, 0.05, 'square', 0.018),
+    thud: () => beep(300, 200, 0.05, 'square', 0.04),
+    pop: () => { beep(500, 1500, 0.12, 'triangle', 0.07); beep(800, 2000, 0.1, 'triangle', 0.05, 0.06); },
   };
 
   // ====== Gedeelde spelstatus ======
@@ -311,8 +341,8 @@
   let parts = [];
   let clouds = [[10, 26], [80, 12], [150, 40], [230, 20], [300, 48]].map(([x, y]) => ({ x, y }));
 
-  const best = { flappy: 0, catch: 0 };
-  const BEST_KEY = { flappy: 'flappyfee-record', catch: 'flappyfee-record-glinsterregen' };
+  const best = { flappy: 0, catch: 0, shoot: 0 };
+  const BEST_KEY = { flappy: 'flappyfee-record', catch: 'flappyfee-record-glinsterregen', shoot: 'flappyfee-record-wolkenjacht' };
   try { for (const k in best) best[k] = +localStorage.getItem(BEST_KEY[k]) || 0; } catch (e) {}
 
   const $ = id => document.getElementById(id);
@@ -526,13 +556,183 @@
     },
   };
 
-  const games = { flappy, catch: catcher };
+
+  // ====================================================================
+  // Spel 3: Wolkenjacht (schieten in een tunnel)
+  // ====================================================================
+  const PERSP = 0.5;             // hoe sterk het perspectief is
+  const Z_FAR = 18;              // afstand waarop wolkjes verschijnen
+  const shooter = {
+    lat: 0, vlat: 0, targetLat: null,
+    objs: [], shots: [], lives: LIVES, time: 0, spawnT: 0, fireT: 0, invuln: 0, travel: 0,
+    title: 'Wolkenjacht',
+    text: 'Schiet de boze wolkjes weg met je toverstaf!',
+    hint: 'Schuif om te mikken, je staf schiet vanzelf',
+
+    // perspectief: z = afstand (0 = bij de fee), lat = links/rechts (-1 .. 1)
+    hy() { return 56; },               // hoogte van het verdwijnpunt
+    py() { return H - 14; },           // vloer bij de fee
+    cx() { return W / 2; },
+    lw() { return W * 0.36; },         // breedte van het speelvlak bij de fee
+    e(z) { return 1 / (1 + PERSP * z); },
+    proj(lat, z, h = 0) {
+      const e = this.e(z);
+      return { x: this.cx() + lat * this.lw() * e, y: this.hy() + e * (this.py() - this.hy()) - h * e, e };
+    },
+    aimAt(px) { this.targetLat = Math.max(-1, Math.min(1, (px - this.cx()) / this.lw())); },
+
+    reset() {
+      this.lat = 0; this.vlat = 0; this.targetLat = null;
+      this.objs = []; this.shots = []; this.lives = LIVES;
+      this.time = 0; this.spawnT = 0.8; this.fireT = 0; this.invuln = 0;
+    },
+
+    tap() {},
+
+    spawn() {
+      if (Math.random() < 0.15) { this.objs.push({ type: 'gem', lat: rand(-0.9, 0.9), z: Z_FAR }); return; }
+      const maxHp = Math.min(SHOOT_MAX_HP, 1 + Math.floor(this.time / 18));
+      const hp = 1 + Math.floor(Math.pow(Math.random(), 0.7) * maxHp);
+      this.objs.push({ type: 'cloud', lat: rand(-0.85, 0.85), z: Z_FAR, hp, maxHp: hp, size: 1.2 + 0.35 * hp, hitT: 0 });
+    },
+
+    update(dt) {
+      const speed = Math.min(SHOOT_SPEED_MAX, SHOOT_SPEED + this.time * 0.05);
+      this.travel += (phase === 'play' ? speed : 1.5) * dt;
+
+      let dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+      if (dir) { this.targetLat = null; this.vlat = dir * 1.6; }
+      else if (this.targetLat !== null) {
+        const want = this.targetLat - this.lat;
+        this.vlat = Math.max(-2.2, Math.min(2.2, want * 10));
+        if (Math.abs(want) < 0.005) this.vlat = 0;
+      } else this.vlat *= Math.pow(0.001, dt);
+
+      if (phase === 'ready') { wingT += dt; return; }
+      if (phase !== 'play') return;
+
+      this.time += dt;
+      this.lat = Math.max(-1, Math.min(1, this.lat + this.vlat * dt));
+      wingT += dt * 1.5;
+      this.invuln = Math.max(0, this.invuln - dt);
+
+      this.fireT -= dt;
+      if (this.fireT <= 0) { this.fireT = FIRE_RATE; this.shots.push({ lat: this.lat, z: 0.2 }); sfx.pew(); }
+
+      this.spawnT -= dt;
+      if (this.spawnT <= 0) {
+        this.spawn();
+        this.spawnT = Math.max(SHOOT_SPAWN_MIN, SHOOT_SPAWN_START - this.time * 0.01) * rand(0.75, 1.25);
+      }
+
+      for (const s of this.shots) s.z += SHOT_SPEED * dt;
+      const lw = this.lw(), pHalf = 5 / lw;
+      for (const o of this.objs) {
+        o.z -= speed * dt;
+        if (o.type === 'cloud') {
+          o.hitT = Math.max(0, o.hitT - dt);
+          const half = 8 * o.size / lw;
+          for (const s of this.shots) {
+            if (s.dead || Math.abs(s.z - o.z) > 0.6 || Math.abs(s.lat - o.lat) > half + 0.02) continue;
+            s.dead = true; o.hp--; o.hitT = 0.08;
+            const p = this.proj(s.lat, o.z, 8);
+            burst(p.x, p.y, 3, ['#ffe066', '#ffffff']);
+            if (o.hp <= 0) {
+              o.dead = true; setScore(score + o.maxHp); sfx.pop();
+              const c = this.proj(o.lat, o.z, 6 * o.size);
+              burst(c.x, c.y, 8 + o.maxHp * 5, ['#ffffff', '#ffe066', '#ff8cc6', '#c59bff', '#b3a6e0']);
+              break;
+            } else sfx.thud();
+          }
+        }
+        if (o.dead) continue;
+        if (o.z <= 0.2 && o.z > -0.3) {
+          const half = (o.type === 'cloud' ? 8 * o.size : 5) / lw;
+          if (Math.abs(o.lat - this.lat) < half + pHalf) {
+            o.dead = true;
+            const c = this.proj(o.lat, 0, 10);
+            if (o.type === 'gem') {
+              setScore(score + 2); sfx.gem(); burst(c.x, c.y, 14, ['#ffe066', '#ffffff', '#fff6c8']);
+            } else if (this.invuln <= 0) {
+              this.lives--; this.invuln = 1.2; flash = 0.5; sfx.ouch();
+              burst(c.x, c.y, 16, ['#9686c8', '#ffffff', '#b3a6e0']);
+              if (this.lives <= 0) { gameOver(); return; }
+            }
+          }
+        }
+        if (o.z < -0.6) o.dead = true;
+      }
+      this.objs = this.objs.filter(o => !o.dead);
+      this.shots = this.shots.filter(s => !s.dead && s.z < Z_FAR + 2);
+      const f = this.proj(this.lat, 0);
+      trail(f.x - 4, f.y - 6, 0);
+    },
+
+    draw() {},
+
+    drawWorld() {
+      const hy = this.hy(), py = this.py(), cx = this.cx(), rw = W * 0.6, L = 1.2;
+      const cols = ['#ecd0ff', '#ffd8ee'];
+      const zNear = -1.6, zEnd = Z_FAR + 8;
+      // tunnel: ringen van dichtbij naar ver weg
+      for (let i = Math.floor((zNear + this.travel) / L); ; i++) {
+        const z = Math.max(zNear, i * L - this.travel);
+        if (z > zEnd) break;
+        const e = this.e(z), below = e * (py - hy), above = below * 0.85, half = rw * e;
+        ctx.fillStyle = cols[((i % 2) + 2) % 2];
+        ctx.fillRect(Math.round(cx - half), Math.round(hy - above), Math.round(half * 2), Math.round(above + below));
+      }
+      // licht aan het eind van de tunnel
+      const ef = this.e(zEnd), bf = ef * (py - hy);
+      ctx.fillStyle = '#fff6c8';
+      ctx.fillRect(Math.round(cx - rw * ef), Math.round(hy - bf * 0.85), Math.round(rw * ef * 2), Math.round(bf * 1.85));
+      // hoeklijnen en randen van het speelvlak
+      for (let y = hy + 1; y < H; y++) {
+        const e = (y - hy) / (py - hy), xr = rw * e, yu = hy - (y - hy) * 0.85;
+        ctx.fillStyle = '#d6b4ee';
+        ctx.fillRect(Math.round(cx - xr), y, 1, 1); ctx.fillRect(Math.round(cx + xr), y, 1, 1);
+        ctx.fillRect(Math.round(cx - xr), Math.round(yu), 1, 1); ctx.fillRect(Math.round(cx + xr), Math.round(yu), 1, 1);
+        if (y % 3 !== 0) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(Math.round(cx - this.lw() * e * 1.05), y, 1, 1);
+          ctx.fillRect(Math.round(cx + this.lw() * e * 1.05), y, 1, 1);
+        }
+      }
+      // wolkjes, glinsters en schoten: van ver naar dichtbij
+      const list = [...this.objs, ...this.shots.map(s => ({ type: 'shot', lat: s.lat, z: s.z }))].sort((a, b) => b.z - a.z);
+      for (const o of list) {
+        if (o.type === 'cloud') {
+          const p = this.proj(o.lat, o.z, 2), w = Math.max(2, Math.round(16 * o.size * p.e)), h = Math.max(2, Math.round(12 * o.size * p.e));
+          ctx.drawImage(o.hitT > 0 ? GRUMPY_HIT : GRUMPY[o.maxHp - 1], Math.round(p.x - w / 2), Math.round(p.y - h), w, h);
+        } else if (o.type === 'gem') {
+          const p = this.proj(o.lat, o.z, 4 + Math.sin(t * 5) * 2), w = Math.max(2, Math.round(7 * 1.6 * p.e));
+          ctx.drawImage(GEM, Math.round(p.x - w / 2), Math.round(p.y - w), w, w);
+        } else {
+          const p = this.proj(o.lat, o.z, 8), s = Math.max(1, Math.round(1.5 * p.e));
+          const x = Math.round(p.x), y = Math.round(p.y);
+          ctx.fillStyle = '#ffe066'; ctx.fillRect(x - s, y, s * 2 + 1, 1); ctx.fillRect(x, y - s, 1, s * 2 + 1);
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(x, y, 1, 1);
+        }
+      }
+      if (phase !== 'ready') for (let i = 0; i < LIVES; i++) ctx.drawImage(i < this.lives ? HEART : HEART_EMPTY, 5 + i * 9, 5);
+    },
+
+    drawFairy() {
+      if (this.invuln > 0 && Math.floor(this.invuln * 10) % 2 === 0) return;
+      const p = this.proj(this.lat, 0);
+      const bob = phase === 'ready' ? Math.round(Math.sin(t * 4) * 2) : 0;
+      ctx.drawImage(fairyFrames[Math.abs(Math.floor(wingT * 12)) % 4], Math.round(p.x - 10), Math.round(p.y - 15) + bob);
+    },
+  };
+
+  const games = { flappy, catch: catcher, shoot: shooter };
   const game = () => games[mode];
 
   // ====== Overgangen tussen schermen ======
   function updateRecords() {
     $('recFlappy').textContent = 'Record: ' + best.flappy;
     $('recCatch').textContent = 'Record: ' + best.catch;
+    $('recShoot').textContent = 'Record: ' + best.shoot;
   }
   updateRecords();
 
@@ -618,6 +818,16 @@
   }
 
   // ====== Tekenen ======
+  function drawParticles() {
+    for (const q of parts) {
+      ctx.globalAlpha = Math.max(0, q.life / q.max);
+      ctx.fillStyle = q.c;
+      const s = q.life > q.max * 0.6 ? 2 : 1;
+      ctx.fillRect(Math.round(q.x), Math.round(q.y), s, s);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   function drawStem(x, y, h, leafSeed) {
     if (h <= 0) return;
     const cols = [
@@ -656,19 +866,20 @@
   }
 
   function draw() {
+    if (mode === 'shoot') {
+      shooter.drawWorld();
+      drawParticles();
+      shooter.drawFairy();
+      if (flash > 0) { ctx.globalAlpha = flash * 0.7; ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+      return;
+    }
     ctx.drawImage(BG, 0, 0);
     for (const c of clouds) ctx.drawImage(CLOUD, Math.round(c.x), c.y);
     drawHills();
     if (mode !== 'menu') game().draw();
     drawGround();
 
-    for (const q of parts) {
-      ctx.globalAlpha = Math.max(0, q.life / q.max);
-      ctx.fillStyle = q.c;
-      const s = q.life > q.max * 0.6 ? 2 : 1;
-      ctx.fillRect(Math.round(q.x), Math.round(q.y), s, s);
-    }
-    ctx.globalAlpha = 1;
+    drawParticles();
 
     if (mode === 'menu') {
       ctx.drawImage(fairyFrames[Math.abs(Math.floor(wingT * 12)) % 4], Math.round(W / 2 - 10), Math.round(12 + Math.sin(t * 3) * 3));
@@ -688,12 +899,16 @@
   box.addEventListener('pointerdown', e => {
     if (e.target.closest('button')) return;
     e.preventDefault();
-    if (mode === 'catch') catcher.targetX = pointerToGameX(e);
     action();
+    if (mode === 'catch') catcher.targetX = pointerToGameX(e);
+    if (mode === 'shoot') shooter.aimAt(pointerToGameX(e));
   });
   box.addEventListener('pointermove', e => {
-    if (mode !== 'catch' || phase !== 'play') return;
-    if (e.pointerType === 'mouse' || e.buttons || e.pressure > 0) catcher.targetX = pointerToGameX(e);
+    if ((mode !== 'catch' && mode !== 'shoot') || phase !== 'play') return;
+    if (e.pointerType === 'mouse' || e.buttons || e.pressure > 0) {
+      if (mode === 'catch') catcher.targetX = pointerToGameX(e);
+      else shooter.aimAt(pointerToGameX(e));
+    }
   });
 
   addEventListener('keydown', e => {
@@ -701,10 +916,11 @@
       e.preventDefault();
       if (!e.repeat) action();
     }
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { keys.left = true; if (mode === 'catch' && phase === 'ready') action(); }
-    if (e.code === 'ArrowRight' || e.code === 'KeyD') { keys.right = true; if (mode === 'catch' && phase === 'ready') action(); }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { keys.left = true; if ((mode === 'catch' || mode === 'shoot') && phase === 'ready') action(); }
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') { keys.right = true; if ((mode === 'catch' || mode === 'shoot') && phase === 'ready') action(); }
     if (e.code === 'Digit1' && mode === 'menu') openGame('flappy');
     if (e.code === 'Digit2' && mode === 'menu') openGame('catch');
+    if (e.code === 'Digit3' && mode === 'menu') openGame('shoot');
     if (e.code === 'Escape') toMenu();
     if (e.code === 'KeyM') toggleMute();
     if (e.code === 'KeyF') toggleFullscreen();
